@@ -1,5 +1,5 @@
 {
-  "name": "sveltia-cms",
+  "name": "sveltia-cms-additions-worker",
   "version": "1.3.0",
   "private": true,
   "description": "Deployment of Sveltia CMS Additions on Cloudflare Workers",

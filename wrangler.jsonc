@@ -8,6 +8,8 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "minify": true,
+  "workers_dev": false,
+  "routes": [{ "pattern": "cms.cssa.dk", "custom_domain": true }],
   "preview_urls": false,
   "durable_objects": {
     "bindings": [{ "name": "DURABLE_OBJECT", "class_name": "AdditionsDurableObject" }],

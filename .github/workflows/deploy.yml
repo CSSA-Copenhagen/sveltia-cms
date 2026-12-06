@@ -1,0 +1,92 @@
+# Deploys the Worker to Cloudflare on every push to `main`, or when run by hand from the Actions
+# tab. Authenticates with an Account API Token owned by the CSSA Cloudflare account, so the deploy
+# doesn't depend on any personal Cloudflare user. See the README.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Run one deploy at a time. A new deploy waits for the running one instead of cancelling it.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare Workers
+    # A manual run from another branch must not deploy it to production.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          # Wrangler 4 needs Node.js 22.12.0 or later.
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deploy
+        run: npm run deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # The token can't list accounts, so Wrangler needs the account ID.
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Sends the result to Server酱 Max. Skipped when the `SERVERCHAN_SENDKEY` secret isn't set. A
+      # failed notification only adds a warning; it doesn't fail the deploy.
+      - name: Notify through Server酱 Max
+        if: always()
+        env:
+          SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          JOB_STATUS: ${{ job.status }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SENDKEY" ]; then
+            echo "SERVERCHAN_SENDKEY is not set, skipping the notification."
+            exit 0
+          fi
+          if [[ ! "$SENDKEY" =~ ^scx-([1-9][0-9]*)-.+$ ]]; then
+            echo "::warning::SERVERCHAN_SENDKEY is not a Server酱 Max key (scx-<uid>-<token>)."
+            exit 0
+          fi
+          uid="${BASH_REMATCH[1]}"
+
+          case "$JOB_STATUS" in
+            success) result="succeeded" ;;
+            cancelled) result="was cancelled" ;;
+            *) result="failed" ;;
+          esac
+          title="sveltia-cms deploy $result"
+          short="${GITHUB_SHA:0:7} on $GITHUB_REF_NAME by $GITHUB_ACTOR"
+          # Only the first line of the commit message. Manual runs have no commit message.
+          message="${COMMIT_MESSAGE%%$'\n'*}"
+          desp="$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
+            "- Repository: $GITHUB_REPOSITORY" \
+            "- Commit: \`${GITHUB_SHA:0:7}\` by $GITHUB_ACTOR ($GITHUB_EVENT_NAME)" \
+            "- Message: ${message:-(manual run)}" \
+            "- Run: $RUN_URL")"
+
+          body="$(jq -n --arg title "$title" --arg desp "$desp" --arg short "$short" \
+            '{title: $title, desp: $desp, short: $short, tags: "GitHub Actions|sveltia-cms"}')"
+          if ! response="$(curl -sS --max-time 20 -X POST \
+            -H 'Content-Type: application/json;charset=utf-8' \
+            --data "$body" "https://${uid}.max.ft07.com/${SENDKEY}.send")"; then
+            echo "::warning::Could not reach Server酱 Max."
+            exit 0
+          fi
+          if [ "$(jq -r '.code' <<< "$response" 2>/dev/null)" != "0" ]; then
+            echo "::warning::Server酱 Max rejected the notification: $(jq -r '.message // empty' <<< "$response" 2>/dev/null)"
+          fi
